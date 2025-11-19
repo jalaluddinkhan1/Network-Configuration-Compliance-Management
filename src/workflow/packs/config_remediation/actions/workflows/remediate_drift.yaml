@@ -1,0 +1,106 @@
+---
+name: remediate_drift
+pack: config_remediation
+description: "Automated drift remediation workflow"
+version: 1.0
+
+entry_point: workflows/remediate_drift.yaml
+
+runner_type: orquesta
+
+enabled: true
+
+parameters:
+  device_id:
+    type: string
+    required: true
+    description: "Device ID to remediate"
+  golden_config:
+    type: string
+    required: true
+    description: "Golden configuration to apply"
+  span_id:
+    type: string
+    required: false
+    description: "Trace ID for audit logging"
+
+workflows:
+  remediate_drift:
+    type: direct
+    
+    tasks:
+      validate_device:
+        action: core.remote
+        input:
+          cmd: "echo 'Validating device {{ ctx().device_id }}'"
+        next:
+          - when: <% succeeded() %>
+            do:
+              - backup_config
+      
+      backup_config:
+        action: ansible.playbook
+        input:
+          playbook: "backup_config.yml"
+          extra_vars:
+            device_id: "{{ ctx().device_id }}"
+        next:
+          - when: <% succeeded() %>
+            do:
+              - apply_golden_config
+          - when: <% failed() %>
+            do:
+              - fail_remediation
+      
+      apply_golden_config:
+        action: ansible.playbook
+        input:
+          playbook: "apply_config.yml"
+          extra_vars:
+            device_id: "{{ ctx().device_id }}"
+            golden_config: "{{ ctx().golden_config }}"
+        next:
+          - when: <% succeeded() %>
+            do:
+              - verify_config
+          - when: <% failed() %>
+            do:
+              - rollback_config
+      
+      verify_config:
+        action: ansible.playbook
+        input:
+          playbook: "health_checks.yml"
+          extra_vars:
+            device_id: "{{ ctx().device_id }}"
+        next:
+          - when: <% succeeded() %>
+            do:
+              - complete_remediation
+          - when: <% failed() %>
+            do:
+              - rollback_config
+      
+      rollback_config:
+        action: ansible.playbook
+        input:
+          playbook: "rollback_config.yml"
+          extra_vars:
+            device_id: "{{ ctx().device_id }}"
+            backup_file: "{{ ctx().backup_config.backup_path }}"
+        next:
+          - when: <% succeeded() %>
+            do:
+              - fail_remediation
+      
+      complete_remediation:
+        action: core.noop
+        input:
+          message: "Drift remediation completed successfully"
+      
+      fail_remediation:
+        action: core.noop
+        input:
+          message: "Drift remediation failed and rolled back"
+
+

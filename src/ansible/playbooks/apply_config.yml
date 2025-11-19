@@ -1,0 +1,107 @@
+---
+- name: Apply Configuration to Network Device
+  hosts: "{{ device_id }}"
+  gather_facts: no
+  vars:
+    golden_config: "{{ golden_config }}"
+    vendor: "{{ vendor }}"
+  
+  tasks:
+    - name: Backup current configuration
+      block:
+        - name: Cisco - Backup running config
+          cisco.ios.ios_command:
+            commands:
+              - show running-config
+          register: backup_config
+          when: vendor == "cisco"
+        
+        - name: Juniper - Backup running config
+          junipernetworks.junos.junos_command:
+            commands:
+              - show configuration | display set
+          register: backup_config
+          when: vendor == "juniper"
+        
+        - name: Arista - Backup running config
+          arista.eos.eos_command:
+            commands:
+              - show running-config
+          register: backup_config
+          when: vendor == "arista"
+        
+        - name: Save backup to file
+          copy:
+            content: "{{ backup_config.stdout[0] }}"
+            dest: "/backups/{{ device_id }}_{{ ansible_date_time.epoch }}.cfg"
+          delegate_to: localhost
+          run_once: true
+    
+    - name: Validate configuration syntax
+      block:
+        - name: Cisco - Validate config
+          cisco.ios.ios_config:
+            config: "{{ golden_config.split('\n') }}"
+            check_mode: yes
+          when: vendor == "cisco"
+        
+        - name: Juniper - Validate config
+          junipernetworks.junos.junos_config:
+            config: "{{ golden_config }}"
+            check_mode: yes
+          when: vendor == "juniper"
+        
+        - name: Arista - Validate config
+          arista.eos.eos_config:
+            lines: "{{ golden_config.split('\n') }}"
+            check_mode: yes
+          when: vendor == "arista"
+    
+    - name: Apply configuration
+      block:
+        - name: Cisco - Apply config
+          cisco.ios.ios_config:
+            config: "{{ golden_config.split('\n') }}"
+            save_when: always
+          when: vendor == "cisco" and not check_mode
+        
+        - name: Juniper - Apply config
+          junipernetworks.junos.junos_config:
+            config: "{{ golden_config }}"
+            commit: yes
+          when: vendor == "juniper" and not check_mode
+        
+        - name: Arista - Apply config
+          arista.eos.eos_config:
+            lines: "{{ golden_config.split('\n') }}"
+            save_when: always
+          when: vendor == "arista" and not check_mode
+    
+    - name: Verify configuration applied
+      block:
+        - name: Cisco - Verify
+          cisco.ios.ios_command:
+            commands:
+              - show running-config | include hostname
+          register: verify_output
+          when: vendor == "cisco"
+        
+        - name: Juniper - Verify
+          junipernetworks.junos.junos_command:
+            commands:
+              - show configuration | match host-name
+          register: verify_output
+          when: vendor == "juniper"
+        
+        - name: Arista - Verify
+          arista.eos.eos_command:
+            commands:
+              - show running-config | include hostname
+          register: verify_output
+          when: vendor == "arista"
+        
+        - name: Display verification result
+          debug:
+            msg: "Config applied successfully: {{ verify_output.stdout[0] }}"
+
+

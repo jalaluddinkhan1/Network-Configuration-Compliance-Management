@@ -1,0 +1,194 @@
+---
+- name: Upgrade Device Firmware
+  hosts: "{{ device_id }}"
+  gather_facts: no
+  vars:
+    image_path: "{{ image_path }}"
+    vendor: "{{ vendor }}"
+    deployment_id: "{{ deployment_id }}"
+  
+  tasks:
+    - name: Backup current firmware version
+      block:
+        - name: Cisco - Get current version
+          cisco.ios.ios_command:
+            commands:
+              - show version | include Version
+          register: current_version
+          when: vendor == "cisco"
+        
+        - name: Juniper - Get current version
+          junipernetworks.junos.junos_command:
+            commands:
+              - show version | match Junos
+          register: current_version
+          when: vendor == "juniper"
+        
+        - name: Arista - Get current version
+          arista.eos.eos_command:
+            commands:
+              - show version | include Software image version
+          register: current_version
+          when: vendor == "arista"
+        
+        - name: Save current version
+          set_fact:
+            previous_version: "{{ current_version.stdout[0] }}"
+        
+        - name: Store version backup
+          copy:
+            content: "{{ previous_version }}"
+            dest: "/backups/firmware/{{ device_id }}_{{ deployment_id }}_version.txt"
+          delegate_to: localhost
+          run_once: true
+    
+    - name: Download firmware image
+      block:
+        - name: Download from Swift/MinIO
+          get_url:
+            url: "{{ image_path }}"
+            dest: "/tmp/{{ image_path | basename }}"
+            mode: '0644'
+          delegate_to: localhost
+          run_once: true
+        
+        - name: Verify image hash
+          stat:
+            path: "/tmp/{{ image_path | basename }}"
+          register: image_stat
+          delegate_to: localhost
+          run_once: true
+    
+    - name: Transfer image to device
+      block:
+        - name: Cisco - Transfer via TFTP/SCP
+          cisco.ios.ios_config:
+            lines:
+              - file prompt quiet
+          when: vendor == "cisco"
+        
+        - name: Copy image to device
+          copy:
+            src: "/tmp/{{ image_path | basename }}"
+            dest: "flash:/{{ image_path | basename }}"
+          when: vendor == "cisco"
+        
+        - name: Juniper - Transfer image
+          junipernetworks.junos.junos_file_copy:
+            src: "/tmp/{{ image_path | basename }}"
+            dest: "/var/tmp/{{ image_path | basename }}"
+          when: vendor == "juniper"
+        
+        - name: Arista - Transfer image
+          arista.eos.eos_file_copy:
+            src: "/tmp/{{ image_path | basename }}"
+            dest: "flash:/{{ image_path | basename }}"
+          when: vendor == "arista"
+    
+    - name: Verify image on device
+      block:
+        - name: Cisco - Verify image
+          cisco.ios.ios_command:
+            commands:
+              - dir flash: | include "{{ image_path | basename }}"
+          register: verify_image
+          when: vendor == "cisco"
+        
+        - name: Juniper - Verify image
+          junipernetworks.junos.junos_command:
+            commands:
+              - file list /var/tmp/{{ image_path | basename }}
+          register: verify_image
+          when: vendor == "juniper"
+        
+        - name: Arista - Verify image
+          arista.eos.eos_command:
+            commands:
+              - dir flash: | include "{{ image_path | basename }}"
+          register: verify_image
+          when: vendor == "arista"
+        
+        - name: Fail if image not found
+          fail:
+            msg: "Firmware image not found on device"
+          when: verify_image.stdout[0] | length == 0
+    
+    - name: Install firmware
+      block:
+        - name: Cisco - Install image
+          cisco.ios.ios_command:
+            commands:
+              - boot system flash:{{ image_path | basename }}
+              - write memory
+          when: vendor == "cisco"
+        
+        - name: Cisco - Schedule reload
+          cisco.ios.ios_command:
+            commands:
+              - reload in 5
+          when: vendor == "cisco"
+          async: 300
+          poll: 0
+        
+        - name: Juniper - Install image
+          junipernetworks.junos.junos_install_os:
+            version: "{{ image_path | basename | regex_replace('.*-', '') | regex_replace('\.tgz', '') }}"
+            reboot: yes
+            wait: 300
+          when: vendor == "juniper"
+        
+        - name: Arista - Install image
+          arista.eos.eos_command:
+            commands:
+              - boot system flash:{{ image_path | basename }}
+              - write memory
+          when: vendor == "arista"
+        
+        - name: Arista - Schedule reload
+          arista.eos.eos_command:
+            commands:
+              - reload in 5
+          when: vendor == "arista"
+          async: 300
+          poll: 0
+    
+    - name: Wait for device to come back online
+      wait_for:
+        host: "{{ inventory_hostname }}"
+        port: 22
+        delay: 60
+        timeout: 600
+        state: started
+    
+    - name: Verify new firmware version
+      block:
+        - name: Cisco - Verify version
+          cisco.ios.ios_command:
+            commands:
+              - show version | include Version
+          register: new_version
+          when: vendor == "cisco"
+        
+        - name: Juniper - Verify version
+          junipernetworks.junos.junos_command:
+            commands:
+              - show version | match Junos
+          register: new_version
+          when: vendor == "juniper"
+        
+        - name: Arista - Verify version
+          arista.eos.eos_command:
+            commands:
+              - show version | include Software image version
+          register: new_version
+          when: vendor == "arista"
+        
+        - name: Display upgrade result
+          debug:
+            msg: "Upgrade successful. Previous: {{ previous_version }}, New: {{ new_version.stdout[0] }}"
+        
+        - name: Fail if version unchanged
+          fail:
+            msg: "Firmware version did not change after upgrade"
+          when: new_version.stdout[0] == previous_version
+

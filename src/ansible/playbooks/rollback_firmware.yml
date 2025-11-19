@@ -1,0 +1,111 @@
+---
+- name: Rollback Device Firmware
+  hosts: "{{ device_id }}"
+  gather_facts: no
+  vars:
+    previous_version: "{{ previous_version }}"
+    vendor: "{{ vendor }}"
+    deployment_id: "{{ deployment_id }}"
+  
+  tasks:
+    - name: Load previous version backup
+      slurp:
+        src: "/backups/firmware/{{ device_id }}_{{ deployment_id }}_version.txt"
+      register: version_backup
+      delegate_to: localhost
+      run_once: true
+      when: previous_version is not defined
+    
+    - name: Set previous version from backup
+      set_fact:
+        previous_version: "{{ (version_backup.content | b64decode) | trim }}"
+      when: previous_version is not defined and version_backup is defined
+    
+    - name: Find previous firmware image
+      block:
+        - name: Cisco - Find previous image
+          cisco.ios.ios_command:
+            commands:
+              - dir flash: | include "{{ previous_version }}"
+          register: previous_image
+          when: vendor == "cisco"
+        
+        - name: Juniper - Find previous image
+          junipernetworks.junos.junos_command:
+            commands:
+              - file list /var/tmp/ | match "{{ previous_version }}"
+          register: previous_image
+          when: vendor == "juniper"
+        
+        - name: Arista - Find previous image
+          arista.eos.eos_command:
+            commands:
+              - dir flash: | include "{{ previous_version }}"
+          register: previous_image
+          when: vendor == "arista"
+        
+        - name: Fail if previous image not found
+          fail:
+            msg: "Previous firmware image not found on device"
+          when: previous_image.stdout[0] | length == 0
+    
+    - name: Rollback to previous firmware
+      block:
+        - name: Cisco - Rollback
+          cisco.ios.ios_command:
+            commands:
+              - boot system flash:{{ previous_image.stdout[0] | regex_search('flash:(\\S+)') }}
+              - write memory
+          when: vendor == "cisco"
+        
+        - name: Cisco - Reload
+          cisco.ios.ios_command:
+            commands:
+              - reload in 5
+          when: vendor == "cisco"
+          async: 300
+          poll: 0
+        
+        - name: Juniper - Rollback
+          junipernetworks.junos.junos_install_os:
+            version: "{{ previous_version }}"
+            reboot: yes
+            wait: 300
+          when: vendor == "juniper"
+        
+        - name: Arista - Rollback
+          arista.eos.eos_command:
+            commands:
+              - boot system flash:{{ previous_image.stdout[0] | regex_search('flash:(\\S+)') }}
+              - write memory
+          when: vendor == "arista"
+        
+        - name: Arista - Reload
+          arista.eos.eos_command:
+            commands:
+              - reload in 5
+          when: vendor == "arista"
+          async: 300
+          poll: 0
+    
+    - name: Wait for device to come back online
+      wait_for:
+        host: "{{ inventory_hostname }}"
+        port: 22
+        delay: 60
+        timeout: 600
+        state: started
+    
+    - name: Verify rollback successful
+      block:
+        - name: Cisco - Verify version
+          cisco.ios.ios_command:
+            commands:
+              - show version | include Version
+          register: rollback_version
+          when: vendor == "cisco"
+        
+        - name: Display rollback result
+          debug:
+            msg: "Rollback successful. Current version: {{ rollback_version.stdout[0] }}"
+

@@ -1,0 +1,230 @@
+version: '3.8'
+
+services:
+  # PostgreSQL for primary data store
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: stackguardian
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+      POSTGRES_DB: stackguardian
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    secrets:
+      - db_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stackguardian"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - backend
+
+  # Redis for caching and event streaming
+  redis:
+    image: redis:7-alpine
+    command: redis-server --requirepass $$(cat /run/secrets/redis_password)
+    secrets:
+      - redis_password
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - backend
+
+  # Swift-compatible object storage (MinIO)
+  swift:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: stackguardian
+      MINIO_ROOT_PASSWORD_FILE: /run/secrets/swift_password
+    volumes:
+      - swift_data:/data
+    secrets:
+      - swift_password
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - backend
+
+  # NetBox as source of truth
+  netbox:
+    image: netboxcommunity/netbox:v3.5
+    environment:
+      DB_HOST: postgres
+      DB_NAME: netbox
+      DB_USER: netbox
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      REDIS_HOST: redis
+      REDIS_PASSWORD_FILE: /run/secrets/redis_password
+      SECRET_KEY_FILE: /run/secrets/netbox_secret
+      SKIP_STARTUP_SCRIPTS: "true"
+      SKIP_SUPERUSER: "false"
+      SUPERUSER_API_TOKEN: "0123456789abcdef0123456789abcdef01234567"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    secrets:
+      - db_password
+      - redis_password
+      - netbox_secret
+    ports:
+      - "8001:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/status/"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks:
+      - backend
+
+  # StackStorm action runner
+  st2actionrunner:
+    image: stackstorm/st2actionrunner:3.8
+    environment:
+      ST2_AUTH_URL: http://st2auth:9100
+      ST2_API_URL: http://st2api:9101
+    volumes:
+      - ./src/workflow/packs:/opt/stackstorm/packs:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      - st2api
+    networks:
+      - backend
+
+  # StackStorm API
+  st2api:
+    image: stackstorm/st2api:3.8
+    environment:
+      ST2_AUTH_TOKENTTL: 86400
+    volumes:
+      - ./src/workflow/packs:/opt/stackstorm/packs:ro
+    ports:
+      - "9101:9101"
+    healthcheck:
+      test: ["CMD", "st2", "--version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - backend
+
+  # OPA Policy Engine
+  opa:
+    image: openpolicyagent/opa:0.53
+    command: run --server --log-level error --set=decision_logs.console=true /policies
+    volumes:
+      - ./configs/policies:/policies:ro
+    ports:
+      - "8181:8181"
+    healthcheck:
+      test: ["CMD", "opa", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - backend
+
+  # Prometheus for metrics (Monasca equivalent)
+  prometheus:
+    image: prom/prometheus:v2.45
+    volumes:
+      - ./configs/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+    networks:
+      - backend
+
+  # Grafana for visualization
+  grafana:
+    image: grafana/grafana:10.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD_FILE: /run/secrets/grafana_password
+      GF_INSTALL_PLUGINS: grafana-piechart-panel
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./configs/grafana/dashboards:/etc/grafana/provisioning/dashboards
+    secrets:
+      - grafana_password
+    ports:
+      - "3000:3000"
+    networks:
+      - backend
+
+  # Main API Gateway
+  api:
+    build:
+      context: .
+      dockerfile: src/api/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://stackguardian:postgres@postgres/stackguardian
+      REDIS_URL: redis://:redis@redis:6379/0
+      SWIFT_ENDPOINT: http://swift:9000
+      SWIFT_ACCESS_KEY: stackguardian
+      SWIFT_SECRET_KEY: swift
+      NETBOX_API: http://netbox:8080
+      OPA_API: http://opa:8181
+      ST2_API: http://st2api:9101
+      LOG_LEVEL: INFO
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      opa:
+        condition: service_healthy
+      netbox:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - backend
+      - frontend
+
+volumes:
+  postgres_data:
+  swift_data:
+  prometheus_data:
+  grafana_data:
+
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt
+  redis_password:
+    file: ./secrets/redis_password.txt
+  swift_password:
+    file: ./secrets/swift_password.txt
+  netbox_secret:
+    file: ./secrets/netbox_secret.txt
+  grafana_password:
+    file: ./secrets/grafana_password.txt
+
+networks:
+  frontend:
+    driver: bridge
+  backend:
+    driver: bridge
+
+

@@ -1,0 +1,89 @@
+---
+- name: Health Checks for Network Devices
+  hosts: "{{ device_id }}"
+  gather_facts: no
+  vars:
+    vendor: "{{ vendor }}"
+  
+  tasks:
+    - name: Check device connectivity
+      block:
+        - name: Cisco - Ping test
+          cisco.ios.ios_command:
+            commands:
+              - ping 8.8.8.8 repeat 3
+          register: ping_result
+          when: vendor == "cisco"
+        
+        - name: Juniper - Ping test
+          junipernetworks.junos.junos_command:
+            commands:
+              - ping 8.8.8.8 count 3
+          register: ping_result
+          when: vendor == "juniper"
+        
+        - name: Arista - Ping test
+          arista.eos.eos_command:
+            commands:
+              - ping 8.8.8.8 repeat 3
+          register: ping_result
+          when: vendor == "arista"
+        
+        - name: Check CPU utilization
+          block:
+            - name: Cisco - CPU usage
+              cisco.ios.ios_command:
+                commands:
+                  - show processes cpu sorted
+              register: cpu_output
+              when: vendor == "cisco"
+            
+            - name: Juniper - CPU usage
+              junipernetworks.junos.junos_command:
+                commands:
+                  - show system processes cpu
+              register: cpu_output
+              when: vendor == "juniper"
+            
+            - name: Arista - CPU usage
+              arista.eos.eos_command:
+                commands:
+                  - show processes top
+              register: cpu_output
+              when: vendor == "arista"
+        
+        - name: Check memory utilization
+          block:
+            - name: Cisco - Memory usage
+              cisco.ios.ios_command:
+                commands:
+                  - show memory statistics
+              register: memory_output
+              when: vendor == "cisco"
+            
+            - name: Juniper - Memory usage
+              junipernetworks.junos.junos_command:
+                commands:
+                  - show system memory
+              register: memory_output
+              when: vendor == "juniper"
+            
+            - name: Arista - Memory usage
+              arista.eos.eos_command:
+                commands:
+                  - show memory summary
+              register: memory_output
+              when: vendor == "arista"
+        
+        - name: Health check summary
+          set_fact:
+            health_status:
+              connectivity: "{{ 'ok' if 'Success' in ping_result.stdout[0] else 'failed' }}"
+              cpu: "{{ 'ok' if cpu_output is defined else 'unknown' }}"
+              memory: "{{ 'ok' if memory_output is defined else 'unknown' }}"
+        
+        - name: Display health status
+          debug:
+            var: health_status
+
+

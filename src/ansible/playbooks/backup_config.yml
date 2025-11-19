@@ -1,0 +1,43 @@
+---
+- name: Backup Device Configuration
+  hosts: "{{ device_id }}"
+  gather_facts: no
+  vars:
+    vendor: "{{ vendor }}"
+  
+  tasks:
+    - name: Backup configuration
+      block:
+        - name: Cisco - Get running config
+          cisco.ios.ios_command:
+            commands:
+              - show running-config
+          register: config_output
+          when: vendor == "cisco"
+        
+        - name: Juniper - Get running config
+          junipernetworks.junos.junos_command:
+            commands:
+              - show configuration | display set
+          register: config_output
+          when: vendor == "juniper"
+        
+        - name: Arista - Get running config
+          arista.eos.eos_command:
+            commands:
+              - show running-config
+          register: config_output
+          when: vendor == "arista"
+        
+        - name: Save backup to local file
+          copy:
+            content: "{{ config_output.stdout[0] }}"
+            dest: "/backups/{{ device_id }}_{{ ansible_date_time.epoch }}.cfg"
+          delegate_to: localhost
+          run_once: true
+        
+        - name: Return backup path
+          set_fact:
+            backup_path: "/backups/{{ device_id }}_{{ ansible_date_time.epoch }}.cfg"
+
+

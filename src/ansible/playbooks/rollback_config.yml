@@ -1,0 +1,50 @@
+---
+- name: Rollback Device Configuration
+  hosts: "{{ device_id }}"
+  gather_facts: no
+  vars:
+    backup_file: "{{ backup_file }}"
+    vendor: "{{ vendor }}"
+  
+  tasks:
+    - name: Load backup configuration
+      slurp:
+        src: "{{ backup_file }}"
+      register: backup_content
+      delegate_to: localhost
+      run_once: true
+    
+    - name: Apply backup configuration
+      block:
+        - name: Cisco - Apply backup
+          cisco.ios.ios_config:
+            config: "{{ (backup_content.content | b64decode).split('\n') }}"
+            save_when: always
+          when: vendor == "cisco"
+        
+        - name: Juniper - Apply backup
+          junipernetworks.junos.junos_config:
+            config: "{{ backup_content.content | b64decode }}"
+            commit: yes
+          when: vendor == "juniper"
+        
+        - name: Arista - Apply backup
+          arista.eos.eos_config:
+            lines: "{{ (backup_content.content | b64decode).split('\n') }}"
+            save_when: always
+          when: vendor == "arista"
+    
+    - name: Verify rollback successful
+      block:
+        - name: Cisco - Verify
+          cisco.ios.ios_command:
+            commands:
+              - show running-config | include hostname
+          register: verify_output
+          when: vendor == "cisco"
+        
+        - name: Display rollback result
+          debug:
+            msg: "Rollback successful: {{ verify_output.stdout[0] if vendor == 'cisco' else 'Config restored' }}"
+
+

@@ -1,0 +1,30 @@
+# NetBox Configuration
+# This file is used for NetBox initialization
+# In production, use NetBox's standard configuration system
+
+ALLOWED_HOSTS = ['*']
+SECRET_KEY = 'changeme-in-production'
+DATABASE = {
+    'NAME': 'netbox',
+    'USER': 'netbox',
+    'PASSWORD': 'changeme',
+    'HOST': 'postgres',
+    'PORT': '5432',
+}
+
+REDIS = {
+    'tasks': {
+        'HOST': 'redis',
+        'PORT': 6379,
+        'PASSWORD': 'changeme',
+        'DATABASE': 0,
+    },
+    'caching': {
+        'HOST': 'redis',
+        'PORT': 6379,
+        'PASSWORD': 'changeme',
+        'DATABASE': 1,
+    }
+}
+
+

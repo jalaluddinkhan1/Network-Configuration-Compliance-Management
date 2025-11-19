@@ -1,0 +1,17 @@
+---
+plugin: netbox.netbox.nb_inventory
+api_endpoint: http://netbox:8080
+token: 0123456789abcdef0123456789abcdef01234567
+validate_certs: False
+group_by:
+  - device_roles
+  - device_types
+  - manufacturers
+compose:
+  ansible_host: primary_ip4.address
+  device_vendor: device_type.manufacturer.name
+  device_model: device_type.model
+query_filters:
+  - status: active
+
+

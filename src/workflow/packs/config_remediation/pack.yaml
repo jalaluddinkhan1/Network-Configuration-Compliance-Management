@@ -1,0 +1,9 @@
+---
+ref: config_remediation
+name: config_remediation
+description: "Configuration drift remediation pack"
+version: 1.0.0
+author: StackGuardian Team
+email: ops@stackguardian.io
+
+
